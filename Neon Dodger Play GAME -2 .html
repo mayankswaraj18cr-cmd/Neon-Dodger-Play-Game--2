@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>NEON DODGER - Day 2</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body { overflow: hidden; touch-action: none; background: #07070d; }
+  body {
+    color: #eee;
+    font-family: 'Courier New', monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    padding: 16px;
+  }
+  h1 {
+    letter-spacing: 6px;
+    font-size: 26px;
+    margin-bottom: 2px;
+    color: #ff4fd8;
+    text-shadow: 0 0 12px rgba(255,79,216,0.5);
+  }
+  #sub { color: #777; font-size: 11px; margin-bottom: 12px; }
+  #hud {
+    display: flex;
+    gap: 26px;
+    font-size: 14px;
+    margin-bottom: 10px;
+    color: #5ff0ff;
+  }
+  #wrap {
+    position: relative;
+    border: 2px solid #2a2a3a;
+    box-shadow: 0 0 30px rgba(95,240,255,0.08);
+    background: #0c0c16;
+  }
+  canvas { display: block; touch-action: none; }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: rgba(7,7,13,0.86);
+    text-align: center;
+    padding: 20px;
+  }
+  #overlay h2 {
+    font-size: 22px;
+    color: #ff4fd8;
+    margin-bottom: 10px;
+    letter-spacing: 3px;
+  }
+  #overlay p {
+    font-size: 12px;
+    color: #aaa;
+    margin-bottom: 18px;
+    max-width: 320px;
+    line-height: 1.5;
+  }
+  #overlay button {
+    background: #ff4fd8;
+    color: #07070d;
+    border: none;
+    font-family: inherit;
+    font-weight: bold;
+    font-size: 14px;
+    padding: 10px 26px;
+    border-radius: 6px;
+    cursor: pointer;
+    letter-spacing: 2px;
+  }
+  #overlay button:active { background: #5ff0ff; }
+  #bottomRow { margin-top: 14px; display: flex; gap: 10px; }
+  #bottomRow button {
+    background: #1a1a26;
+    border: 1px solid #333;
+    color: #eee;
+    padding: 8px 16px;
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    border-radius: 6px;
+  }
+  #bottomRow button:hover { border-color: #5ff0ff; }
+  #instructions {
+    margin-top: 10px;
+    font-size: 10.5px;
+    color: #555;
+    text-align: center;
+    max-width: 360px;
+  }
+  @media (max-width: 480px) {
+    h1 { font-size: 19px; letter-spacing: 3px; }
+    #hud { font-size: 12px; gap: 16px; }
+    #bottomRow button { font-size: 11px; padding: 7px 12px; }
+    #instructions { font-size: 9.5px; }
+  }
+</style>
+</head>
+<body>
+
+<h1>NEON DODGER</h1>
+<div id="sub">Day 2 - survive the falling shards, grab the orbs</div>
+
+<div id="hud">
+  <div id="scoreLabel">SCORE: 0</div>
+  <div id="bestLabel">BEST: 0</div>
+  <div id="livesLabel">LIVES: 3</div>
+</div>
+
+<div id="wrap">
+  <canvas id="game" width="360" height="520"></canvas>
+  <div id="overlay">
+    <h2>NEON DODGER</h2>
+    <p>Drag or use arrow keys / A-D to slide left and right. Dodge the pink shards, collect the cyan orbs. Three hits and it's over.</p>
+    <button id="startBtn">START</button>
+  </div>
+</div>
+
+<div id="bottomRow">
+  <button id="muteBtn">SOUND: ON</button>
+  <button id="restartBtn">RESTART</button>
+</div>
+
+<div id="instructions">Arrow keys/A-D, or drag anywhere on the board. Difficulty ramps up the longer you survive.</div>
+
+<script>
+(function () {
+
+  var audioCtx = null;
+  var muted = false;
+  function getCtx() {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    return audioCtx;
+  }
+  function beep(freq, duration, type, vol) {
+    if (muted) return;
+    try {
+      var ctx = getCtx();
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      osc.type = type || 'square';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime);
+      gain.gain.setValueAtTime(vol || 0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + duration);
+    } catch (e) {}
+  }
+  function sndOrb() { beep(660, 0.08, 'sine', 0.07); }
+  function sndHit() { beep(90, 0.18, 'sawtooth', 0.09); }
+  function sndStart() { beep(440, 0.1, 'square', 0.06); }
+  function sndGameOver() {
+    beep(300, 0.15, 'sawtooth', 0.08);
+    setTimeout(function () { beep(220, 0.18, 'sawtooth', 0.08); }, 130);
+    setTimeout(function () { beep(140, 0.25, 'sawtooth', 0.09); }, 280);
+  }
+  function unlockAudio() {
+    try { var ctx = getCtx(); if (ctx.state === 'suspended') ctx.resume(); } catch (e) {}
+    document.removeEventListener('touchstart', unlockAudio);
+    document.removeEventListener('click', unlockAudio);
+  }
+  document.addEventListener('touchstart', unlockAudio, { once: true });
+  document.addEventListener('click', unlockAudio, { once: true });
+
+  var canvas = document.getElementById('game');
+  var ctx2d = canvas.getContext('2d');
+  var W = canvas.width, H = canvas.height;
+
+  var overlay = document.getElementById('overlay');
+  var startBtn = document.getElementById('startBtn');
+  var restartBtn = document.getElementById('restartBtn');
+  var muteBtn = document.getElementById('muteBtn');
+  var scoreLabel = document.getElementById('scoreLabel');
+  var bestLabel = document.getElementById('bestLabel');
+  var livesLabel = document.getElementById('livesLabel');
+  var overlayH2 = overlay.querySelector('h2');
+  var overlayP = overlay.querySelector('p');
+
+  var BEST_KEY_MEM = 0;
+
+  var player, shards, orbs, score, lives, running, spawnTimer, orbTimer, elapsed, difficulty;
+
+  function resetState() {
+    player = { x: W / 2, y: H - 50, w: 30, h: 30, speed: 6, targetX: W / 2 };
+    shards = [];
+    orbs = [];
+    score = 0;
+    lives = 3;
+    running = false;
+    spawnTimer = 0;
+    orbTimer = 0;
+    elapsed = 0;
+    difficulty = 1;
+    updateHud();
+  }
+
+  function updateHud() {
+    scoreLabel.textContent = 'SCORE: ' + score;
+    bestLabel.textContent = 'BEST: ' + BEST_KEY_MEM;
+    livesLabel.textContent = 'LIVES: ' + lives;
+  }
+
+  function spawnShard() {
+    var w = 14 + Math.random() * 18;
+    shards.push({
+      x: Math.random() * (W - w),
+      y: -w,
+      w: w,
+      h: w,
+      speed: (2 + Math.random() * 2) * difficulty,
+      rot: Math.random() * Math.PI
+    });
+  }
+
+  function spawnOrb() {
+    var r = 10;
+    orbs.push({
+      x: r + Math.random() * (W - r * 2),
+      y: -r,
+      r: r,
+      speed: 2.4 * difficulty
+    });
+  }
+
+  function rectsOverlap(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function circleRectOverlap(c, r) {
+    var closestX = Math.max(r.x, Math.min(c.x, r.x + r.w));
+    var closestY = Math.max(r.y, Math.min(c.y, r.y + r.h));
+    var dx = c.x - closestX, dy = c.y - closestY;
+    return (dx * dx + dy * dy) < (c.r * c.r);
+  }
+
+  function update(dt) {
+    elapsed += dt;
+    difficulty = 1 + elapsed / 22000;
+
+    player.x += (player.targetX - player.x) * 0.25;
+    if (player.x < player.w / 2) player.x = player.w / 2;
+    if (player.x > W - player.w / 2) player.x = W - player.w / 2;
+
+    spawnTimer += dt;
+    var spawnInterval = Math.max(260, 700 - difficulty * 90);
+    if (spawnTimer > spawnInterval) {
+      spawnTimer = 0;
+      spawnShard();
+    }
+
+    orbTimer += dt;
+    if (orbTimer > 1400) {
+      orbTimer = 0;
+      if (Math.random() < 0.7) spawnOrb();
+    }
+
+    var playerRect = { x: player.x - player.w / 2, y: player.y - player.h / 2, w: player.w, h: player.h };
+
+    for (var i = shards.length - 1; i >= 0; i--) {
+      var s = shards[i];
+      s.y += s.speed;
+      s.rot += 0.05;
+      var sRect = { x: s.x, y: s.y, w: s.w, h: s.h };
+      if (rectsOverlap(playerRect, sRect)) {
+        shards.splice(i, 1);
+        lives--;
+        sndHit();
+        updateHud();
+        if (lives <= 0) { endGame(); return; }
+        continue;
+      }
+      if (s.y > H) shards.splice(i, 1);
+    }
+
+    for (var j = orbs.length - 1; j >= 0; j--) {
+      var o = orbs[j];
+      o.y += o.speed;
+      if (circleRectOverlap(o, playerRect)) {
+        orbs.splice(j, 1);
+        score += 10;
+        sndOrb();
+        updateHud();
+        continue;
+      }
+      if (o.y > H + 20) orbs.splice(j, 1);
+    }
+
+    score += Math.round(dt * 0.01);
+    updateHud();
+  }
+
+  function draw() {
+    ctx2d.clearRect(0, 0, W, H);
+
+    var grad = ctx2d.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#0c0c16');
+    grad.addColorStop(1, '#15101f');
+    ctx2d.fillStyle = grad;
+    ctx2d.fillRect(0, 0, W, H);
+
+    ctx2d.fillStyle = '#5ff0ff';
+    for (var k = 0; k < orbs.length; k++) {
+      var o = orbs[k];
+      ctx2d.beginPath();
+      ctx2d.arc(o.x, o.y, o.r, 0, Math.PI * 2);
+      ctx2d.shadowColor = '#5ff0ff';
+      ctx2d.shadowBlur = 12;
+      ctx2d.fill();
+    }
+    ctx2d.shadowBlur = 0;
+
+    ctx2d.fillStyle = '#ff4fd8';
+    for (var m = 0; m < shards.length; m++) {
+      var s = shards[m];
+      ctx2d.save();
+      ctx2d.translate(s.x + s.w / 2, s.y + s.h / 2);
+      ctx2d.rotate(s.rot);
+      ctx2d.shadowColor = '#ff4fd8';
+      ctx2d.shadowBlur = 10;
+      ctx2d.fillRect(-s.w / 2, -s.h / 2, s.w, s.h);
+      ctx2d.restore();
+    }
+    ctx2d.shadowBlur = 0;
+
+    ctx2d.fillStyle = '#ffe066';
+    ctx2d.shadowColor = '#ffe066';
+    ctx2d.shadowBlur = 14;
+    ctx2d.beginPath();
+    var px = player.x, py = player.y;
+    ctx2d.moveTo(px, py - player.h / 2);
+    ctx2d.lineTo(px - player.w / 2, py + player.h / 2);
+    ctx2d.lineTo(px + player.w / 2, py + player.h / 2);
+    ctx2d.closePath();
+    ctx2d.fill();
+    ctx2d.shadowBlur = 0;
+  }
+
+  var lastTime = null;
+  function loop(ts) {
+    if (!running) return;
+    if (lastTime === null) lastTime = ts;
+    var dt = ts - lastTime;
+    lastTime = ts;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  function startGame() {
+    resetState();
+    running = true;
+    lastTime = null;
+    overlay.style.display = 'none';
+    sndStart();
+    requestAnimationFrame(loop);
+  }
+
+  function endGame() {
+    running = false;
+    if (score > BEST_KEY_MEM) BEST_KEY_MEM = score;
+    updateHud();
+    sndGameOver();
+    overlayH2.textContent = 'GAME OVER';
+    overlayP.textContent = 'Score: ' + score + '  -  Best: ' + BEST_KEY_MEM + '. Tap restart to run again.';
+    startBtn.textContent = 'PLAY AGAIN';
+    overlay.style.display = 'flex';
+  }
+
+  startBtn.addEventListener('click', startGame);
+  restartBtn.addEventListener('click', function () {
+    running = false;
+    overlayH2.textContent = 'NEON DODGER';
+    overlayP.textContent = 'Drag or use arrow keys / A-D to slide left and right. Dodge the pink shards, collect the cyan orbs. Three hits and it is over.';
+    startBtn.textContent = 'START';
+    overlay.style.display = 'flex';
+    resetState();
+  });
+  muteBtn.addEventListener('click', function () {
+    muted = !muted;
+    this.textContent = muted ? 'SOUND: OFF' : 'SOUND: ON';
+  });
+
+  document.addEventListener('keydown', function (e) {
+    var k = e.key.toLowerCase();
+    if (k === 'arrowleft' || k === 'a') { player.targetX -= 60; e.preventDefault(); }
+    else if (k === 'arrowright' || k === 'd') { player.targetX += 60; e.preventDefault(); }
+  });
+
+  function setTargetFromClientX(clientX) {
+    var rect = canvas.getBoundingClientRect();
+    var x = (clientX - rect.left) * (W / rect.width);
+    player.targetX = Math.max(player.w / 2, Math.min(W - player.w / 2, x));
+  }
+
+  var dragging = false;
+  canvas.addEventListener('touchstart', function (e) {
+    dragging = true;
+    setTargetFromClientX(e.touches[0].clientX);
+  }, { passive: true });
+  canvas.addEventListener('touchmove', function (e) {
+    if (!dragging) return;
+    setTargetFromClientX(e.touches[0].clientX);
+  }, { passive: true });
+  canvas.addEventListener('touchend', function () { dragging = false; }, { passive: true });
+
+  canvas.addEventListener('mousedown', function (e) {
+    dragging = true;
+    setTargetFromClientX(e.clientX);
+  });
+  document.addEventListener('mousemove', function (e) {
+    if (!dragging) return;
+    setTargetFromClientX(e.clientX);
+  });
+  document.addEventListener('mouseup', function () { dragging = false; });
+
+  resetState();
+
+})();
+</script>
+
+</body>
+</html>
